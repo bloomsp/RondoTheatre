@@ -1,5 +1,6 @@
 /**
  * Rondo Theatre - Google Wallet MVP
+ * Version: 0.2.1
  *
  * Bind this script to the membership spreadsheet.
  * Then add the required Script Properties described in the companion guide.
@@ -360,8 +361,16 @@ function ensureMemberIdForRow_(sheet, row) {
     const current = String(sheet.getRange(row, MEMBERS_COLUMNS.memberId).getValue() || '').trim();
     if (current) return current;
 
+    const expiryDate = sheet.getRange(row, MEMBERS_COLUMNS.expiryDate).getValue();
+    const membershipYear = deriveMembershipYear_({ membershipYear: '', expiryDate });
+    if (!normalizeYear_(membershipYear)) {
+      throw new Error('Enter a valid Expiry date before assigning a member ID.');
+    }
+
     const memberId = generateUniqueMemberId_(sheet, yearJoined);
-    sheet.getRange(row, MEMBERS_COLUMNS.memberId).setValue(memberId);
+    sheet
+      .getRange(row, MEMBERS_COLUMNS.memberId, 1, 2)
+      .setValues([[memberId, Number(membershipYear)]]);
     return memberId;
   } finally {
     lock.releaseLock();
@@ -403,7 +412,27 @@ function buildGenericClassPayload_(classId, props) {
     id: classId,
     classTemplateInfo: {
       cardTemplateOverride: {
-        cardRowTemplateInfos: [],
+        cardRowTemplateInfos: [
+          {
+            threeItems: {
+              startItem: {
+                firstValue: {
+                  fields: [{ fieldPath: "object.textModulesData['membership_type']" }],
+                },
+              },
+              middleItem: {
+                firstValue: {
+                  fields: [{ fieldPath: "object.textModulesData['member_id']" }],
+                },
+              },
+              endItem: {
+                firstValue: {
+                  fields: [{ fieldPath: "object.textModulesData['expiry_date']" }],
+                },
+              },
+            },
+          },
+        ],
       },
     },
     reviewStatus: props.reviewStatus,
@@ -430,6 +459,11 @@ function buildGenericObjectPayload_(classId, objectId, member, props) {
       id: 'membership_type',
       header: 'Membership Type',
       body: String(member.membershipClass),
+    },
+    {
+      id: 'member_id',
+      header: 'Membership Number',
+      body: String(member.memberId),
     },
     {
       id: 'payment_date',
@@ -488,7 +522,7 @@ function buildGenericObjectPayload_(classId, objectId, member, props) {
     barcode: {
       type: 'QR_CODE',
       value: barcodeValue,
-      alternateText: String(member.memberId),
+      alternateText: 'www.therondo.com.au',
     },
     hexBackgroundColor: member.yearColour || defaultYearColour_(membershipYear, props),
   };
