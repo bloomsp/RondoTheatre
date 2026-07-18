@@ -1,0 +1,292 @@
+# Rondo Google Wallet MVP
+
+## Recommendation
+
+Start with one Google Sheet and one Apps Script project bound to that sheet.
+
+Use:
+
+- a `Members` sheet as the source of truth
+- a `Card Log` sheet for audit history
+- a custom `Rondo Cards` menu
+- one Google Wallet Generic Pass object per member
+
+Do not create one Drive file per member for Google Wallet. Store the generated Wallet URL and object ID back in the sheet instead.
+
+## Sheet structure
+
+### Sheet 1: `Members`
+
+Your current columns are:
+
+- `First Name`
+- `Last Name`
+- `Type of Membership`
+- `Mobile Phone`
+- `Home Phone`
+- `email`
+- `Amount Paid`
+- `paid date`
+- `Expiry date`
+- `Payment Method`
+
+To support the Google Wallet MVP, keep those columns and add the system columns after them.
+
+Recommended final order:
+
+| Column | Header | Purpose |
+|---|---|---|
+| A | `First Name` | Member first name |
+| B | `Last Name` | Member last name |
+| C | `Type of Membership` | e.g. Member, Concession, Life Member |
+| D | `Mobile Phone` | Optional contact number |
+| E | `Home Phone` | Optional contact number |
+| F | `email` | Delivery email |
+| G | `Amount Paid` | Payment amount |
+| H | `paid date` | Date paid |
+| I | `Expiry date` | Usually `31/12/YYYY` |
+| J | `Payment Method` | Cash, card, transfer, etc. |
+| K | `Year Joined` | Four-digit joining year used in the membership number |
+| L | `member_id` | Stable unique ID such as `RND-2026-0201` |
+| M | `membership_year` | e.g. `2026` |
+| N | `status` | `active`, `expired`, `revoked` |
+| O | `year_colour` | e.g. `#B32025` |
+| P | `wallet_object_id` | Google Wallet object ID |
+| Q | `wallet_link` | Add to Google Wallet URL |
+| R | `card_state` | `generated`, `updated`, `regenerated`, `disabled`, `error` |
+| S | `last_generated_at` | Timestamp |
+| T | `last_error` | Last error message |
+| U | `notes` | Optional internal notes |
+
+`member_id` can be generated automatically by Apps Script. Staff do not need to type it manually.
+
+`membership_year` can be entered manually, or derived from the paid / expiry date if you want to simplify data entry later.
+
+### Sheet 2: `Card Log`
+
+Create these columns:
+
+| Column | Header | Purpose |
+|---|---|---|
+| A | `timestamp` | When the action happened |
+| B | `action` | `generate`, `update`, `disable`, `test` |
+| C | `member_id` | Stable member ID |
+| D | `member_name` | Full name |
+| E | `wallet_object_id` | Google Wallet object ID |
+| F | `result` | `success` or `error` |
+| G | `message` | Error or summary |
+| H | `actor` | Email of the sheet user if available |
+
+## Workflow
+
+1. Staff clicks anywhere in a member row on the `Members` sheet.
+2. If `member_id` is blank, the script generates one and saves it first.
+3. They choose `Rondo Cards -> Generate card for selected row`.
+4. The script validates the row.
+5. The script creates or updates the Google Wallet object.
+6. The script builds the `Add to Google Wallet` link.
+7. The script writes `wallet_object_id`, `wallet_link`, `card_state`, `last_generated_at`, and `last_error`.
+8. The script appends a log record to `Card Log`.
+
+## Membership number
+
+The membership number is assigned once by Apps Script using:
+
+- `RND-[Year Joined]-[four-digit sequence]`
+- example: `RND-2026-0201`
+- a sequence that restarts for each joining year
+- a document lock so two staff actions cannot allocate the same number concurrently
+- a stored value that is never recomputed after assignment
+
+Do **not** use name, email, or phone as the permanent ID, because:
+
+- people change email addresses
+- phone numbers change
+- names can be corrected or reformatted
+- you do not want personal data embedded in every downstream identifier
+
+If you want, you can still use name/email/phone for **matching** or duplicate checks, but not as the canonical member ID.
+
+### Good approach
+
+- If `member_id` is blank, require `Year Joined` and generate it automatically.
+- If it already exists, leave it unchanged forever.
+- Use that stored `member_id` for the Google Wallet object ID.
+
+### Optional duplicate checking
+
+If you want a little more safety later, the script can also warn when a new row looks similar to an existing member by comparing:
+
+- normalized email
+- normalized mobile / home phone
+- same first + last name
+
+That is useful for data quality, but it is separate from the stable ID.
+
+## Recommended Google Wallet design
+
+Use one reusable **Generic Class** for Rondo membership.
+
+Put member-specific values in the object:
+
+- member full name
+- membership class
+- amount paid
+- payment date
+- expiry date
+- status
+- barcode / QR payload
+
+Suggested barcode payload:
+
+`RONDO|RND-2026-0201|2026`
+
+If you later add live verification, change that to a URL or secure token.
+
+## Setup checklist
+
+### Google Wallet / Google Cloud
+
+1. Create or confirm a Google Wallet issuer account.
+2. Create a Google Cloud project.
+3. Enable the Google Wallet API.
+4. Create a service account.
+5. Add the service account as a developer for the Wallet issuer.
+6. Create one Generic Class for Rondo.
+7. Note:
+   - issuer ID
+   - class ID
+   - service account email
+   - service account private key
+
+### Apps Script properties
+
+In Apps Script, set these Script Properties:
+
+- `GW_ISSUER_ID`
+- `GW_CLASS_SUFFIX`
+- `GW_SERVICE_ACCOUNT_EMAIL`
+- `GW_SERVICE_ACCOUNT_PRIVATE_KEY`
+- `GW_ORIGIN`
+- `GW_REVIEW_STATUS`
+- `GW_LOGO_SOURCE_URI`
+- `GW_HERO_SOURCE_URI`
+
+Examples:
+
+- `GW_ISSUER_ID = 3388000000022991701`
+- `GW_CLASS_SUFFIX = rondo_membership`
+- `GW_ORIGIN = https://www.therondo.com.au`
+- `GW_REVIEW_STATUS = UNDER_REVIEW`
+
+The full class ID will be:
+
+`issuerId.classSuffix`
+
+For example:
+
+`3388000000022991701.rondo_membership`
+
+## Notes on secrets
+
+Store the service account private key in Script Properties, not in the sheet.
+
+When you paste the private key into Script Properties, preserve the line breaks. If needed, store it with `\n` and convert it back in code.
+
+## Sheet menu
+
+The bound Apps Script adds a `Rondo Cards` menu containing:
+
+- `Generate card for selected row`
+- `Regenerate selected card`
+- `Assign member ID to selected row`
+- `Disable selected card`
+- `Preview selected card`
+- `Email selected card`
+- `Create or update wallet class`
+- `Run setup check`
+
+`Email selected card` asks for confirmation and uses Gmail to send the existing Wallet link to the email address in the selected row. It does not generate a card implicitly.
+
+## Hidden `Config` sheet
+
+The workbook includes a hidden `Config` sheet. Columns A:B contain operational defaults and columns D:E map membership years to colours.
+
+Current settings include:
+
+- default membership year
+- default member and card states
+- default year colour
+- email subject and introductory copy
+- placeholders for preview and verification URLs
+- a disabled QR-verification feature flag
+
+Google Wallet credentials remain in Apps Script Properties and must never be stored in `Config`.
+
+## MVP boundaries
+
+Keep the first version intentionally small:
+
+- selected-row generation only
+- one reusable class
+- one member object per row
+- selected-row email delivery through Gmail with confirmation
+- no automatic triggers
+- no Apple Wallet yet
+
+## How this fits your current data
+
+With your current headings, the script will use:
+
+- `First Name` and `Last Name` for the member name
+- `Type of Membership` for the wallet membership class
+- `email` for delivery
+- `paid date` for payment date
+- `Expiry date` for expiry
+- `Amount Paid` as an extra text field on the pass
+- `Payment Method` for your internal records only unless you choose to display it
+
+### Minimum required fields per row
+
+For card generation, the row should have:
+
+- `First Name`
+- `Last Name`
+- `Type of Membership`
+- `paid date`
+- `Expiry date`
+
+Strongly recommended:
+
+- `email`
+- `membership_year`
+- `status`
+
+### Suggested defaults
+
+To keep admin work light, you can default:
+
+- `status` to `active`
+- `year_colour` to the current year colour
+- `membership_year` from the expiry year
+
+For example, if `Expiry date` is `31/12/2026`, then `membership_year` should be `2026`.
+
+## Good next steps after MVP
+
+- [x] Add `Regenerate selected card`.
+- [x] Add `Disable selected card`.
+- [x] Add `Preview selected card`.
+- [x] Add `Email selected card` using Gmail.
+- [x] Add a hidden `Config` sheet for year colours and defaults.
+- [ ] Add QR verification via a website later.
+
+QR verification is deliberately deferred. The current QR payload remains `RONDO|member_id|membership_year`; a later website should use an opaque token or signed URL and return only the minimum membership-validity information required at the door.
+
+## Source references
+
+- Google Wallet Generic Pass overview: https://developers.google.com/wallet/generic
+- Google Wallet class/object flow: https://developers.google.com/wallet/generic/overview/how-classes-objects-work
+- Add to Google Wallet flow: https://developers.google.com/wallet/generic/overview/add-to-google-wallet-flow
+- Apps Script custom menus: https://developers.google.com/apps-script/guides/menus
+- Apps Script Properties Service: https://developers.google.com/apps-script/guides/properties
