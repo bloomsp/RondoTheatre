@@ -1,12 +1,13 @@
 /**
  * Rondo Theatre - Google Wallet MVP
- * Version: 0.2.1
+ * Version: 0.4.2
  *
  * Bind this script to the membership spreadsheet.
  * Then add the required Script Properties described in the companion guide.
  */
 
 const SHEET_MEMBERS = 'Members';
+const SHEET_SEASON_PASS = 'Season Pass';
 const SHEET_LOG = 'Card Log';
 const SHEET_CONFIG = 'Config';
 
@@ -24,45 +25,77 @@ const MEMBERS_COLUMNS = {
   yearJoined: 11,
   memberId: 12,
   membershipYear: 13,
-  status: 14,
-  yearColour: 15,
-  walletObjectId: 16,
-  walletLink: 17,
-  cardState: 18,
-  lastGeneratedAt: 19,
-  lastError: 20,
-  notes: 21,
+  walletObjectId: 14,
+  walletLink: 15,
+  cardState: 16,
+  lastGeneratedAt: 17,
+  lastError: 18,
+  notes: 19,
+};
+
+
+const SEASON_PASS_COLUMNS = {
+  firstName: 1,
+  lastName: 2,
+  seasonPassType: 3,
+  redemptionCode: 4,
+  mobilePhone: 5,
+  email: 6,
+  amountPaid: 7,
+  paymentDate: 8,
+  expiryDate: 9,
+  memberId: 10,
+  seasonYear: 11,
+  walletObjectId: 12,
+  walletLink: 13,
+  cardState: 14,
+  lastGeneratedAt: 15,
+  lastError: 16,
+  notes: 17,
 };
 
 function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('Rondo Cards')
-    .addItem('Generate card for selected row', 'generateCardForSelectedRow')
-    .addItem('Regenerate selected card', 'regenerateCardForSelectedRow')
-    .addItem('Assign member ID to selected row', 'assignMemberIdToSelectedRow')
-    .addItem('Disable selected card', 'disableCardForSelectedRow')
+  const ui = SpreadsheetApp.getUi();
+  const membershipMenu = ui.createMenu('Membership cards')
+    .addItem('Generate cards for selected row(s)', 'generateCardForSelectedRow')
+    .addItem('Regenerate selected card(s)', 'regenerateCardForSelectedRow')
+    .addItem('Assign member IDs to selected row(s)', 'assignMemberIdToSelectedRow')
+    .addItem('Disable selected card(s)', 'disableCardForSelectedRow')
     .addSeparator()
-    .addItem('Preview selected card', 'previewCardForSelectedRow')
-    .addItem('Email selected card', 'emailCardForSelectedRow')
+    .addItem('Preview selected card(s)', 'previewCardForSelectedRow')
+    .addItem('Email selected card(s)', 'emailCardForSelectedRow');
+  const seasonPassMenu = ui.createMenu('Season Pass cards')
+    .addItem('Generate passes for selected row(s)', 'generateSeasonPassForSelectedRow')
+    .addItem('Regenerate selected pass(es)', 'regenerateSeasonPassForSelectedRow')
+    .addItem('Disable selected pass(es)', 'disableSeasonPassForSelectedRow')
     .addSeparator()
-    .addItem('Create or update wallet class', 'createOrUpdateGenericClass')
+    .addItem('Preview selected pass(es)', 'previewSeasonPassForSelectedRow')
+    .addItem('Email selected pass(es)', 'emailSeasonPassForSelectedRow');
+
+  ui.createMenu('Rondo Cards')
+    .addSubMenu(membershipMenu)
+    .addSubMenu(seasonPassMenu)
+    .addSeparator()
+    .addItem('Create or update wallet classes', 'createOrUpdateGenericClass')
     .addItem('Run setup check', 'runSetupCheck')
     .addToUi();
 }
 
 function generateCardForSelectedRow() {
-  generateCardForSelectedRow_('generate');
+  processSelectedMembers_('generate', 'Generate cards', (context) => {
+    return generateCardForRow_(context, 'generate');
+  });
 }
 
 function regenerateCardForSelectedRow() {
-  generateCardForSelectedRow_('regenerate');
+  processSelectedMembers_('regenerate', 'Regenerate cards', (context) => {
+    return generateCardForRow_(context, 'regenerate');
+  });
 }
 
-function generateCardForSelectedRow_(action) {
-  const context = getSelectedMemberContext_();
+function generateCardForRow_(context, action) {
   ensureMemberIdForRow_(context.sheet, context.row);
   const member = readMemberRow_(context.sheet, context.row);
-
   validateMember_(member);
 
   const props = getConfig_();
@@ -72,65 +105,84 @@ function generateCardForSelectedRow_(action) {
 
   const objectId = member.walletObjectId || buildObjectId_(props.issuerId, member.memberId);
   const classId = buildClassId_(props.issuerId, props.classSuffix);
-
   const objectPayload = buildGenericObjectPayload_(classId, objectId, member, props);
+
   upsertGenericObject_(objectId, objectPayload);
 
   const walletLink = buildSaveToWalletLink_(objectPayload);
   writeGenerationResult_(context.sheet, context.row, {
     walletObjectId: objectId,
     walletLink,
-    cardState: action === 'regenerate' ? 'regenerated' : (member.walletObjectId ? 'updated' : 'generated'),
+    cardState: action === 'regenerate'
+      ? 'regenerated'
+      : (member.walletObjectId ? 'updated' : 'generated'),
     lastError: '',
   });
 
   appendLog_(action, member, objectId, 'success', 'Google Wallet link created');
-
-  SpreadsheetApp.getUi().alert('Google Wallet link created for ' + member.fullName + '.');
+  return member.fullName || ('Row ' + context.row);
 }
 
 function previewCardForSelectedRow() {
-  const context = getSelectedMemberContext_();
-  const member = readMemberRow_(context.sheet, context.row);
-  validateMember_(member);
+  const contexts = getSelectedMemberContexts_();
+  const cards = contexts.map((context) => {
+    try {
+      const member = readMemberRow_(context.sheet, context.row);
+      validateMember_(member);
 
-  const membershipYear = member.membershipYear || deriveMembershipYear_(member);
-  const walletLink = String(member.walletLink || '').trim();
-  const safeLink = escapeHtml_(walletLink);
-  const linkMarkup = walletLink
-    ? '<p><a href="' + safeLink + '" target="_blank">Open Add to Google Wallet link</a></p>'
-    : '<p><em>No Wallet link yet. Generate the card first.</em></p>';
+      const membershipYear = member.membershipYear || deriveMembershipYear_(member);
+      const walletLink = String(member.walletLink || '').trim();
+      const linkMarkup = walletLink
+        ? '<a href="' + escapeHtml_(walletLink) + '" target="_blank">Open Add to Google Wallet link</a>'
+        : '<em>No Wallet link yet. Generate the card first.</em>';
+
+      return '<section style="border-bottom:1px solid #ddd;padding:0 0 14px;margin:0 0 14px">' +
+        '<strong>' + escapeHtml_(member.fullName) + '</strong><br>' +
+        'Membership type: ' + escapeHtml_(member.membershipClass) + '<br>' +
+        'Membership number: ' + escapeHtml_(member.memberId || 'Not assigned') + '<br>' +
+        'Membership year: ' + escapeHtml_(membershipYear) + '<br>' +
+        'Expiry: ' + escapeHtml_(formatSheetDate_(member.expiryDate)) + '<br>' +
+        linkMarkup +
+        '</section>';
+    } catch (err) {
+      return '<section style="border-bottom:1px solid #ddd;padding:0 0 14px;margin:0 0 14px;color:#a00">' +
+        '<strong>Row ' + context.row + '</strong><br>' + escapeHtml_(errorMessage_(err)) +
+        '</section>';
+    }
+  });
 
   const html = HtmlService.createHtmlOutput(
     '<div style="font:14px Arial,sans-serif;padding:18px;line-height:1.5">' +
-      '<h2 style="margin-top:0">Rondo membership card</h2>' +
-      '<p><strong>' + escapeHtml_(member.fullName) + '</strong><br>' +
-      escapeHtml_(member.membershipClass) + '<br>' +
-      'Member ID: ' + escapeHtml_(member.memberId || 'Not assigned') + '<br>' +
-      'Membership year: ' + escapeHtml_(membershipYear) + '<br>' +
-      'Expiry: ' + escapeHtml_(formatSheetDate_(member.expiryDate)) + '</p>' +
-      linkMarkup +
+      '<h2 style="margin-top:0">Selected membership cards (' + contexts.length + ')</h2>' +
+      cards.join('') +
     '</div>'
-  ).setWidth(430).setHeight(330);
+  ).setWidth(520).setHeight(Math.min(650, 180 + (contexts.length * 150)));
 
-  SpreadsheetApp.getUi().showModalDialog(html, 'Preview selected card');
+  SpreadsheetApp.getUi().showModalDialog(html, 'Preview selected cards');
 }
 
 function emailCardForSelectedRow() {
-  const context = getSelectedMemberContext_();
-  const member = readMemberRow_(context.sheet, context.row);
-
-  if (!member.email) throw new Error('This member does not have an email address.');
-  if (!member.walletLink) throw new Error('Generate the card before emailing it.');
-
+  const contexts = getSelectedMemberContexts_();
   const ui = SpreadsheetApp.getUi();
   const response = ui.alert(
-    'Email selected card',
-    'Send the Google Wallet link to ' + member.email + '?',
+    'Email selected cards',
+    'Send Wallet links for ' + contexts.length + ' selected member row(s)? Each valid row will receive one email.',
     ui.ButtonSet.YES_NO
   );
   if (response !== ui.Button.YES) return;
 
+  processSelectedMembers_('email', 'Email cards', (context) => {
+    const member = readMemberRow_(context.sheet, context.row);
+    if (!member.email) throw new Error('This member does not have an email address.');
+    if (!member.walletLink) throw new Error('Generate the card before emailing it.');
+
+    sendCardEmail_(member);
+    appendLog_('email', member, member.walletObjectId, 'success', 'Wallet link emailed to ' + member.email);
+    return member.fullName + ' — ' + member.email;
+  });
+}
+
+function sendCardEmail_(member) {
   const config = getConfig_();
   const subject = config.emailSubject || 'Your Rondo Theatre membership card';
   const intro = config.emailIntro || 'Your Rondo Theatre membership card is ready.';
@@ -152,45 +204,510 @@ function emailCardForSelectedRow() {
     htmlBody,
     name: 'The Rondo Theatre',
   });
-  appendLog_('email', member, member.walletObjectId, 'success', 'Wallet link emailed to ' + member.email);
-  ui.alert('Card emailed to ' + member.email + '.');
 }
 
 function assignMemberIdToSelectedRow() {
-  const context = getSelectedMemberContext_();
-  const memberId = ensureMemberIdForRow_(context.sheet, context.row);
-  SpreadsheetApp.getUi().alert('Member ID ready: ' + memberId);
+  processSelectedMembers_('assign_id', 'Assign membership numbers', (context) => {
+    const memberId = ensureMemberIdForRow_(context.sheet, context.row);
+    return 'Row ' + context.row + ' — ' + memberId;
+  });
 }
 
 function disableCardForSelectedRow() {
-  const context = getSelectedMemberContext_();
-  const member = readMemberRow_(context.sheet, context.row);
+  const contexts = getSelectedMemberContexts_();
+  const ui = SpreadsheetApp.getUi();
+  const response = ui.alert(
+    'Disable selected cards',
+    'Mark cards inactive for ' + contexts.length + ' selected member row(s)?',
+    ui.ButtonSet.YES_NO
+  );
+  if (response !== ui.Button.YES) return;
 
-  if (!member.walletObjectId) {
-    throw new Error('This row does not have a wallet_object_id yet.');
+  processSelectedMembers_('disable', 'Disable cards', (context) => {
+    const member = readMemberRow_(context.sheet, context.row);
+    if (!member.walletObjectId) {
+      throw new Error('This row does not have a wallet_object_id yet.');
+    }
+
+    patchGenericObject_(member.walletObjectId, { state: 'INACTIVE' });
+    writeGenerationResult_(context.sheet, context.row, {
+      walletObjectId: member.walletObjectId,
+      walletLink: member.walletLink,
+      cardState: 'disabled',
+      lastError: '',
+    });
+
+    appendLog_('disable', member, member.walletObjectId, 'success', 'Object marked inactive');
+    return member.fullName || ('Row ' + context.row);
+  });
+}
+
+
+function generateSeasonPassForSelectedRow() {
+  processSelectedSeasonPasses_('season_pass_generate', 'Generate Season Passes', (context) => {
+    return generateSeasonPassForRow_(context, 'generate');
+  });
+}
+
+function regenerateSeasonPassForSelectedRow() {
+  processSelectedSeasonPasses_('season_pass_regenerate', 'Regenerate Season Passes', (context) => {
+    return generateSeasonPassForRow_(context, 'regenerate');
+  });
+}
+
+function generateSeasonPassForRow_(context, action) {
+  const pass = readSeasonPassRow_(context.sheet, context.row);
+  validateSeasonPass_(pass);
+
+  const props = getConfig_();
+  if (action === 'regenerate' && !pass.walletObjectId) {
+    throw new Error('This row has not generated a Season Pass yet. Use Generate first.');
   }
 
-  patchGenericObject_(member.walletObjectId, { state: 'INACTIVE' });
+  const objectId = pass.walletObjectId || buildSeasonPassObjectId_(props.issuerId, pass);
+  const classId = buildSeasonPassClassId_(props.issuerId, props.classSuffix);
+  const objectPayload = buildSeasonPassObjectPayload_(classId, objectId, pass, props);
 
-  writeGenerationResult_(context.sheet, context.row, {
-    walletObjectId: member.walletObjectId,
-    walletLink: member.walletLink,
-    cardState: 'disabled',
+  upsertGenericObject_(objectId, objectPayload);
+
+  const walletLink = buildSaveToWalletLink_(objectPayload);
+  writeSeasonPassGenerationResult_(context.sheet, context.row, {
+    walletObjectId: objectId,
+    walletLink,
+    cardState: action === 'regenerate'
+      ? 'regenerated'
+      : (pass.walletObjectId ? 'updated' : 'generated'),
     lastError: '',
   });
 
-  appendLog_('disable', member, member.walletObjectId, 'success', 'Object marked inactive');
+  appendLog_(action === 'regenerate' ? 'season_pass_regenerate' : 'season_pass_generate',
+    pass, objectId, 'success', 'Season Pass Wallet link created');
+  return pass.fullName || ('Row ' + context.row);
+}
 
-  SpreadsheetApp.getUi().alert('Card disabled for ' + member.fullName + '.');
+function previewSeasonPassForSelectedRow() {
+  const contexts = getSelectedSeasonPassContexts_();
+  const cards = contexts.map((context) => {
+    try {
+      const pass = readSeasonPassRow_(context.sheet, context.row);
+      validateSeasonPass_(pass);
+
+      const walletLink = String(pass.walletLink || '').trim();
+      const linkMarkup = walletLink
+        ? '<a href="' + escapeHtml_(walletLink) + '" target="_blank">Open Add to Google Wallet link</a>'
+        : '<em>No Wallet link yet. Generate the Season Pass first.</em>';
+
+      return '<section style="border-bottom:1px solid #ddd;padding:0 0 14px;margin:0 0 14px">' +
+        '<strong>' + escapeHtml_(pass.fullName) + '</strong><br>' +
+        'Season Pass: ' + escapeHtml_(pass.seasonPassType) + '<br>' +
+        'Redemption code: <strong>' + escapeHtml_(pass.redemptionCode) + '</strong><br>' +
+        'Amount paid: ' + escapeHtml_(formatAmount_(pass.amountPaid)) + '<br>' +
+        'Paid date: ' + escapeHtml_(formatSheetDate_(pass.paymentDate)) + '<br>' +
+        'Valid until: ' + escapeHtml_(pass.seasonYear) + '<br>' +
+        linkMarkup +
+        '</section>';
+    } catch (err) {
+      return '<section style="border-bottom:1px solid #ddd;padding:0 0 14px;margin:0 0 14px;color:#a00">' +
+        '<strong>Row ' + context.row + '</strong><br>' + escapeHtml_(errorMessage_(err)) +
+        '</section>';
+    }
+  });
+
+  const html = HtmlService.createHtmlOutput(
+    '<div style="font:14px Arial,sans-serif;padding:18px;line-height:1.5">' +
+      '<h2 style="margin-top:0">Selected Season Passes (' + contexts.length + ')</h2>' +
+      cards.join('') +
+    '</div>'
+  ).setWidth(520).setHeight(Math.min(650, 190 + (contexts.length * 170)));
+
+  SpreadsheetApp.getUi().showModalDialog(html, 'Preview selected Season Passes');
+}
+
+function emailSeasonPassForSelectedRow() {
+  const contexts = getSelectedSeasonPassContexts_();
+  const ui = SpreadsheetApp.getUi();
+  const response = ui.alert(
+    'Email selected Season Passes',
+    'Send Wallet links for ' + contexts.length + ' selected Season Pass row(s)? Each valid row will receive one email.',
+    ui.ButtonSet.YES_NO
+  );
+  if (response !== ui.Button.YES) return;
+
+  processSelectedSeasonPasses_('season_pass_email', 'Email Season Passes', (context) => {
+    const pass = readSeasonPassRow_(context.sheet, context.row);
+    validateSeasonPass_(pass);
+    if (!pass.email) throw new Error('This member does not have an email address.');
+    if (!pass.walletLink) throw new Error('Generate the Season Pass before emailing it.');
+
+    sendSeasonPassEmail_(pass);
+    appendLog_('season_pass_email', pass, pass.walletObjectId, 'success',
+      'Season Pass Wallet link emailed to ' + pass.email);
+    return pass.fullName + ' — ' + pass.email;
+  });
+}
+
+function sendSeasonPassEmail_(pass) {
+  const config = getConfig_();
+  const subject = config.seasonPassEmailSubject || 'Your Rondo Theatre Season Pass';
+  const intro = config.seasonPassEmailIntro || 'Your Rondo Theatre Season Pass is ready.';
+  const plainBody = [
+    'Hello ' + pass.firstName + ',',
+    '',
+    intro,
+    '',
+    pass.walletLink,
+    '',
+    'Season Pass: ' + pass.seasonPassType,
+    'Redemption code: ' + pass.redemptionCode,
+    'Valid until: ' + pass.seasonYear,
+  ].join('\n');
+  const htmlBody = '<p>Hello ' + escapeHtml_(pass.firstName) + ',</p>' +
+    '<p>' + escapeHtml_(intro) + '</p>' +
+    '<p><a href="' + escapeHtml_(pass.walletLink) + '">Add Season Pass to Google Wallet</a></p>' +
+    '<p>Season Pass: ' + escapeHtml_(pass.seasonPassType) + '<br>' +
+    'Redemption code: <strong>' + escapeHtml_(pass.redemptionCode) + '</strong><br>' +
+    'Valid until: ' + escapeHtml_(pass.seasonYear) + '</p>';
+
+  GmailApp.sendEmail(pass.email, subject, plainBody, {
+    htmlBody,
+    name: 'The Rondo Theatre',
+  });
+}
+
+function disableSeasonPassForSelectedRow() {
+  const contexts = getSelectedSeasonPassContexts_();
+  const ui = SpreadsheetApp.getUi();
+  const response = ui.alert(
+    'Disable selected Season Passes',
+    'Mark Season Passes inactive for ' + contexts.length + ' selected row(s)?',
+    ui.ButtonSet.YES_NO
+  );
+  if (response !== ui.Button.YES) return;
+
+  processSelectedSeasonPasses_('season_pass_disable', 'Disable Season Passes', (context) => {
+    const pass = readSeasonPassRow_(context.sheet, context.row);
+    if (isNoSeasonPass_(pass.seasonPassType)) {
+      throw new Error('Season Pass Type is "-"; this member does not have a Season Pass.');
+    }
+    if (!pass.walletObjectId) {
+      throw new Error('This row does not have a Season Pass wallet_object_id yet.');
+    }
+
+    patchGenericObject_(pass.walletObjectId, { state: 'INACTIVE' });
+    writeSeasonPassGenerationResult_(context.sheet, context.row, {
+      walletObjectId: pass.walletObjectId,
+      walletLink: pass.walletLink,
+      cardState: 'disabled',
+      lastError: '',
+    });
+
+    appendLog_('season_pass_disable', pass, pass.walletObjectId, 'success',
+      'Season Pass object marked inactive');
+    return pass.fullName || ('Row ' + context.row);
+  });
+}
+
+function processSelectedSeasonPasses_(action, title, handler) {
+  const contexts = getSelectedSeasonPassContexts_();
+  const successes = [];
+  const errors = [];
+
+  contexts.forEach((context) => {
+    try {
+      successes.push(handler(context));
+    } catch (err) {
+      const message = errorMessage_(err);
+      errors.push('Row ' + context.row + ': ' + message);
+      context.sheet.getRange(context.row, SEASON_PASS_COLUMNS.lastError).setValue(message);
+
+      try {
+        const pass = readSeasonPassRow_(context.sheet, context.row);
+        appendLog_(action, pass, pass.walletObjectId, 'error', message);
+      } catch (logError) {
+        // Keep processing the remaining selected rows even if error logging fails.
+      }
+    }
+  });
+
+  showBatchResult_(title, contexts.length, successes, errors);
+}
+
+function getSelectedSeasonPassContexts_() {
+  const contexts = getSelectedRowContexts_(SHEET_SEASON_PASS, 'Season Pass');
+  const eligible = contexts.filter((context) => {
+    const pass = readSeasonPassRow_(context.sheet, context.row);
+    return !isNoSeasonPass_(pass.seasonPassType);
+  });
+  if (!eligible.length) {
+    throw new Error('None of the selected rows has a Season Pass. Choose Bronze, Silver, or Gold first.');
+  }
+  return eligible;
+}
+
+function readSeasonPassRow_(sheet, row) {
+  const values = sheet.getRange(row, 1, 1, SEASON_PASS_COLUMNS.notes).getValues()[0];
+  return {
+    row,
+    memberId: values[SEASON_PASS_COLUMNS.memberId - 1],
+    firstName: values[SEASON_PASS_COLUMNS.firstName - 1],
+    lastName: values[SEASON_PASS_COLUMNS.lastName - 1],
+    seasonPassType: values[SEASON_PASS_COLUMNS.seasonPassType - 1],
+    redemptionCode: values[SEASON_PASS_COLUMNS.redemptionCode - 1],
+    mobilePhone: values[SEASON_PASS_COLUMNS.mobilePhone - 1],
+    email: values[SEASON_PASS_COLUMNS.email - 1],
+    amountPaid: values[SEASON_PASS_COLUMNS.amountPaid - 1],
+    paymentDate: values[SEASON_PASS_COLUMNS.paymentDate - 1],
+    expiryDate: values[SEASON_PASS_COLUMNS.expiryDate - 1],
+    seasonYear: values[SEASON_PASS_COLUMNS.seasonYear - 1],
+    walletObjectId: values[SEASON_PASS_COLUMNS.walletObjectId - 1],
+    walletLink: values[SEASON_PASS_COLUMNS.walletLink - 1],
+    cardState: values[SEASON_PASS_COLUMNS.cardState - 1],
+    lastError: values[SEASON_PASS_COLUMNS.lastError - 1],
+    notes: values[SEASON_PASS_COLUMNS.notes - 1],
+    fullName: [values[SEASON_PASS_COLUMNS.firstName - 1], values[SEASON_PASS_COLUMNS.lastName - 1]]
+      .filter(Boolean)
+      .join(' '),
+  };
+}
+
+function validateSeasonPass_(pass) {
+  if (isNoSeasonPass_(pass.seasonPassType)) {
+    throw new Error('Season Pass Type is "-"; this member does not have a Season Pass.');
+  }
+
+  const allowedTypes = ['Bronze', 'Silver', 'Gold'];
+  if (allowedTypes.indexOf(String(pass.seasonPassType)) === -1) {
+    throw new Error('Season Pass Type must be Bronze, Silver, or Gold.');
+  }
+
+  const required = [
+    ['first_name', pass.firstName],
+    ['last_name', pass.lastName],
+    ['redemption_code', pass.redemptionCode],
+    ['season_year', normalizeSeasonYear_(pass.seasonYear)],
+    ['member_id', pass.memberId],
+  ];
+  const missing = required.filter(([, value]) => !value).map(([name]) => name);
+  if (missing.length) {
+    throw new Error('Missing required values: ' + missing.join(', '));
+  }
+}
+
+function isNoSeasonPass_(value) {
+  return !String(value || '').trim() || String(value).trim() === '-';
+}
+
+function normalizeSeasonYear_(value) {
+  const year = String(value || '').trim();
+  return /^20\d{2}$/.test(year) ? year : '';
+}
+
+function buildSeasonPassClassId_(issuerId, classSuffix) {
+  return issuerId + '.' + classSuffix + '_season_pass';
+}
+
+function buildSeasonPassObjectId_(issuerId, pass) {
+  const key = [pass.memberId, normalizeSeasonYear_(pass.seasonYear) || 'current'].join('_');
+  return issuerId + '.rondo_season_pass_' + key.replace(/[^A-Za-z0-9._-]/g, '_');
+}
+
+function buildSeasonPassClassPayload_(classId, props) {
+  const payload = {
+    id: classId,
+    classTemplateInfo: {
+      cardTemplateOverride: {
+        cardRowTemplateInfos: [
+          {
+            threeItems: {
+              startItem: {
+                firstValue: {
+                  fields: [{ fieldPath: "object.textModulesData['season_pass_type']" }],
+                },
+              },
+              middleItem: {
+                firstValue: {
+                  fields: [{ fieldPath: "object.textModulesData['redemption_code']" }],
+                },
+              },
+              endItem: {
+                firstValue: {
+                  fields: [{ fieldPath: "object.textModulesData['expiry_date']" }],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+    reviewStatus: props.reviewStatus,
+    issuerName: 'The Rondo Theatre',
+    hexBackgroundColor: '#B32025',
+  };
+
+  if (props.logoSourceUri) {
+    payload.logo = { sourceUri: { uri: props.logoSourceUri } };
+  }
+  return payload;
+}
+
+function buildSeasonPassObjectPayload_(classId, objectId, pass, props) {
+  const textModulesData = [
+    {
+      id: 'season_pass_type',
+      header: 'Season Pass',
+      body: String(pass.seasonPassType),
+    },
+    {
+      id: 'redemption_code',
+      header: 'Redemption Code',
+      body: String(pass.redemptionCode),
+    },
+    {
+      id: 'amount_paid',
+      header: 'Amount Paid',
+      body: formatAmount_(pass.amountPaid),
+    },
+    {
+      id: 'payment_date',
+      header: 'Paid Date',
+      body: formatSheetDate_(pass.paymentDate),
+    },
+    {
+      id: 'expiry_date',
+      header: 'Valid until',
+      body: String(pass.seasonYear),
+    },
+    {
+      id: 'website',
+      header: 'Website',
+      body: 'https://www.therondo.com.au',
+    },
+  ];
+
+  const payload = {
+    id: objectId,
+    classId,
+    state: mapMemberStatusToWalletState_(props.defaultStatus),
+    cardTitle: {
+      defaultValue: {
+        language: 'en-AU',
+        value: 'Rondo Theatre Season Pass',
+      },
+    },
+    header: {
+      defaultValue: {
+        language: 'en-AU',
+        value: pass.fullName,
+      },
+    },
+    subheader: {
+      defaultValue: {
+        language: 'en-AU',
+        value: 'Pass Holder',
+      },
+    },
+    textModulesData,
+    linksModuleData: {
+      uris: [
+        {
+          id: 'official_website',
+          uri: 'https://www.therondo.com.au',
+          description: 'Rondo Theatre website',
+        },
+      ],
+    },
+    hexBackgroundColor: defaultYearColour_(
+      pass.seasonYear,
+      props
+    ),
+  };
+
+  if (props.logoSourceUri) {
+    payload.logo = { sourceUri: { uri: props.logoSourceUri } };
+  }
+  if (props.heroSourceUri) {
+    payload.heroImage = { sourceUri: { uri: props.heroSourceUri } };
+  }
+  return payload;
+}
+
+function writeSeasonPassGenerationResult_(sheet, row, result) {
+  const now = new Date();
+  sheet.getRange(row, SEASON_PASS_COLUMNS.walletObjectId).setValue(result.walletObjectId || '');
+  sheet.getRange(row, SEASON_PASS_COLUMNS.walletLink).setValue(result.walletLink || '');
+  sheet.getRange(row, SEASON_PASS_COLUMNS.cardState).setValue(result.cardState || '');
+  sheet.getRange(row, SEASON_PASS_COLUMNS.lastGeneratedAt).setValue(now);
+  sheet.getRange(row, SEASON_PASS_COLUMNS.lastError).setValue(result.lastError || '');
+}
+
+function formatAmount_(value) {
+  if (typeof value === 'number' && !isNaN(value)) {
+    return String.fromCharCode(36) + value.toFixed(2);
+  }
+  return String(value || '');
+}
+
+function processSelectedMembers_(action, title, handler) {
+  const contexts = getSelectedMemberContexts_();
+  const successes = [];
+  const errors = [];
+
+  contexts.forEach((context) => {
+    try {
+      successes.push(handler(context));
+    } catch (err) {
+      const message = errorMessage_(err);
+      errors.push('Row ' + context.row + ': ' + message);
+      context.sheet.getRange(context.row, MEMBERS_COLUMNS.lastError).setValue(message);
+
+      try {
+        const member = readMemberRow_(context.sheet, context.row);
+        appendLog_(action, member, member.walletObjectId, 'error', message);
+      } catch (logError) {
+        // Keep processing the remaining selected rows even if error logging fails.
+      }
+    }
+  });
+
+  showBatchResult_(title, contexts.length, successes, errors);
+}
+
+function showBatchResult_(title, total, successes, errors) {
+  const lines = [
+    'Selected rows: ' + total,
+    'Successful: ' + successes.length,
+    'Failed: ' + errors.length,
+  ];
+
+  if (successes.length) {
+    lines.push('', 'Completed:', ...successes.slice(0, 10).map((value) => '- ' + value));
+    if (successes.length > 10) lines.push('- …and ' + (successes.length - 10) + ' more');
+  }
+
+  if (errors.length) {
+    lines.push('', 'Errors:', ...errors.slice(0, 10).map((value) => '- ' + value));
+    if (errors.length > 10) lines.push('- …and ' + (errors.length - 10) + ' more');
+  }
+
+  SpreadsheetApp.getUi().alert(title, lines.join('\n'), SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+function errorMessage_(err) {
+  return err && err.message ? String(err.message) : String(err || 'Unknown error');
 }
 
 function createOrUpdateGenericClass() {
   const props = getConfig_();
   const classId = buildClassId_(props.issuerId, props.classSuffix);
   const payload = buildGenericClassPayload_(classId, props);
+  const seasonPassClassId = buildSeasonPassClassId_(props.issuerId, props.classSuffix);
+  const seasonPassPayload = buildSeasonPassClassPayload_(seasonPassClassId, props);
 
   upsertGenericClass_(classId, payload);
-  SpreadsheetApp.getUi().alert('Generic class created or updated: ' + classId);
+  upsertGenericClass_(seasonPassClassId, seasonPassPayload);
+  SpreadsheetApp.getUi().alert(
+    'Wallet classes created or updated:\n- ' + classId + '\n- ' + seasonPassClassId
+  );
 }
 
 function runSetupCheck() {
@@ -208,10 +725,12 @@ function runSetupCheck() {
   });
 
   const membersSheet = SpreadsheetApp.getActive().getSheetByName(SHEET_MEMBERS);
+  const seasonPassSheet = SpreadsheetApp.getActive().getSheetByName(SHEET_SEASON_PASS);
   const logSheet = SpreadsheetApp.getActive().getSheetByName(SHEET_LOG);
   const configSheet = SpreadsheetApp.getActive().getSheetByName(SHEET_CONFIG);
 
   if (!membersSheet) missing.push('Members sheet');
+  if (!seasonPassSheet) missing.push('Season Pass sheet');
   if (!logSheet) missing.push('Card Log sheet');
   if (!configSheet) missing.push('Config sheet');
 
@@ -223,22 +742,44 @@ function runSetupCheck() {
   SpreadsheetApp.getUi().alert('Setup check passed.');
 }
 
-function getSelectedMemberContext_() {
-  const sheet = SpreadsheetApp.getActiveSheet();
-  if (sheet.getName() !== SHEET_MEMBERS) {
-    throw new Error('Select a row on the "' + SHEET_MEMBERS + '" sheet first.');
+function getSelectedRowContexts_(sheetName, rowLabel) {
+  const spreadsheet = SpreadsheetApp.getActive();
+  const sheet = spreadsheet.getActiveSheet();
+  if (sheet.getName() !== sheetName) {
+    throw new Error('Select ' + rowLabel + ' rows on the "' + sheetName + '" sheet first.');
   }
 
-  const row = sheet.getActiveRange().getRow();
-  if (row < 2) {
-    throw new Error('Select a member row, not the header row.');
+  const activeRangeList = spreadsheet.getActiveRangeList();
+  const ranges = activeRangeList
+    ? activeRangeList.getRanges()
+    : [sheet.getActiveRange()].filter(Boolean);
+  const selectedRows = {};
+
+  ranges.forEach((range) => {
+    const firstRow = range.getRow();
+    const lastRow = range.getLastRow();
+    for (let row = Math.max(2, firstRow); row <= lastRow; row += 1) {
+      selectedRows[row] = true;
+    }
+  });
+
+  const rows = Object.keys(selectedRows)
+    .map(Number)
+    .sort((a, b) => a - b);
+
+  if (!rows.length) {
+    throw new Error('Select at least one ' + rowLabel + ' row below the header.');
   }
 
-  return { sheet, row };
+  return rows.map((row) => ({ sheet, row }));
+}
+
+function getSelectedMemberContexts_() {
+  return getSelectedRowContexts_(SHEET_MEMBERS, 'member');
 }
 
 function readMemberRow_(sheet, row) {
-  const values = sheet.getRange(row, 1, 1, 21).getValues()[0];
+  const values = sheet.getRange(row, 1, 1, MEMBERS_COLUMNS.notes).getValues()[0];
   return {
     row,
     memberId: values[MEMBERS_COLUMNS.memberId - 1],
@@ -252,8 +793,6 @@ function readMemberRow_(sheet, row) {
     paymentDate: values[MEMBERS_COLUMNS.paymentDate - 1],
     membershipYear: values[MEMBERS_COLUMNS.membershipYear - 1],
     expiryDate: values[MEMBERS_COLUMNS.expiryDate - 1],
-    status: values[MEMBERS_COLUMNS.status - 1],
-    yearColour: values[MEMBERS_COLUMNS.yearColour - 1],
     paymentMethod: values[MEMBERS_COLUMNS.paymentMethod - 1],
     yearJoined: values[MEMBERS_COLUMNS.yearJoined - 1],
     walletObjectId: values[MEMBERS_COLUMNS.walletObjectId - 1],
@@ -300,6 +839,8 @@ function getConfig_() {
     defaultYearColour: sheetConfig.default_year_colour || '#B32025',
     emailSubject: sheetConfig.email_subject || 'Your Rondo Theatre membership card',
     emailIntro: sheetConfig.email_intro || '',
+    seasonPassEmailSubject: sheetConfig.season_pass_email_subject || 'Your Rondo Theatre Season Pass',
+    seasonPassEmailIntro: sheetConfig.season_pass_email_intro || '',
     previewBaseUrl: sheetConfig.preview_base_url || '',
     verificationBaseUrl: sheetConfig.verification_base_url || '',
     qrVerificationEnabled: String(sheetConfig.qr_verification_enabled || 'FALSE').toUpperCase() === 'TRUE',
@@ -490,7 +1031,7 @@ function buildGenericObjectPayload_(classId, objectId, member, props) {
   const payload = {
     id: objectId,
     classId,
-    state: mapMemberStatusToWalletState_(member.status),
+    state: mapMemberStatusToWalletState_(props.defaultStatus),
     cardTitle: {
       defaultValue: {
         language: 'en-AU',
@@ -524,7 +1065,7 @@ function buildGenericObjectPayload_(classId, objectId, member, props) {
       value: barcodeValue,
       alternateText: 'www.therondo.com.au',
     },
-    hexBackgroundColor: member.yearColour || defaultYearColour_(membershipYear, props),
+    hexBackgroundColor: defaultYearColour_(membershipYear, props),
   };
 
   if (props.logoSourceUri) {
